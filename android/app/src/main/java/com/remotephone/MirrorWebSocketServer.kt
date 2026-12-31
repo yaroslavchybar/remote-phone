@@ -28,7 +28,8 @@ class MirrorWebSocketServer(
     private val onClientsChanged: () -> Unit,
     private val onApprovalRequest: (id: String, label: String) -> Unit,
     private val onKeyFrameNeeded: () -> Unit,
-    private val onBitrate: (Int) -> Unit
+    private val onBitrate: (Int) -> Unit,
+    private val onListenFailure: (MirrorWebSocketServer) -> Unit
 ) : WebSocketServer(InetSocketAddress(port)) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -342,6 +343,7 @@ class MirrorWebSocketServer(
 
     override fun onError(conn: WebSocket?, ex: Exception) {
         Log.e(TAG, "WebSocket error: ${ex.message}", ex)
+        if (conn == null && ex is java.net.BindException) onListenFailure(this)
     }
 
     override fun onStart() {

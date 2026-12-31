@@ -13,7 +13,7 @@ Features:
 * Wake on input: wakes the phone screen remotely
 
 Clients:
-* Desktop client for Linux, macOS and Windows: pip install remote-phone
+* Desktop client for Linux, macOS and Windows built with C++ and Qt 6
 * Browser client, nothing to install: https://dpk404.github.io/remote-phone/
 
 Both devices must be on the same WiFi network. The app uses an Accessibility Service to dispatch touch gestures and text input from the computer.

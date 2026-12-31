@@ -17,11 +17,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.remotephone"
+        applicationId = "com.remotephone.local"
         minSdk = 24
         targetSdk = 34
-        versionCode = 10
-        versionName = "2.4.0"
+        versionCode = 12
+        versionName = "2.5.1"
     }
 
     signingConfigs {
@@ -36,6 +36,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -66,7 +70,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core:1.12.0")          // NotificationCompat
     implementation("androidx.activity:activity:1.8.2")  // ComponentActivity + registerForActivityResult
-    implementation("org.java-websocket:Java-WebSocket:1.5.6")
+    implementation("org.java-websocket:Java-WebSocket:1.6.1")
 }

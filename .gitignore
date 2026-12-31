@@ -8,13 +8,12 @@ android/app/release-keystore.jks
 *.apk
 *.aab
 
-# Python
-remotephone/venv/
-__pycache__/
-**/__pycache__/
-*.pyc
-*.pyo
-*.egg-info/
+# Native builds
+cmake-build-*/
+CMakeUserPresets.json
+*.p12
+*.jks
+*.keystore
 dist/
 build/
 

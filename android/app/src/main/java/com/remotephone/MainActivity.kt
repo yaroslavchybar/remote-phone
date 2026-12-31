@@ -373,7 +373,7 @@ class MainActivity : ComponentActivity() {
 
     private fun updateKeyboardStatus() {
         val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-            ?.startsWith(packageName) == true
+            ?.startsWith("$packageName/") == true
         val enabled = isRemoteKeyboardEnabled()
         if (!selected) setupDone = false
         showSetupState(R.id.keyboardIcon, R.id.keyboardChip, selected, when {

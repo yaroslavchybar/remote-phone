@@ -1,4 +1,4 @@
-// End-to-end check of the web client against mock_phone.py using a headless Chromium over CDP.
+// End-to-end check of the web client against the C++ mock_phone using a headless Chromium over CDP.
 // Usage: node web/test/e2e_cdp.mjs <chrome-binary> <page-url>   (Node 22+, for the global WebSocket)
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';

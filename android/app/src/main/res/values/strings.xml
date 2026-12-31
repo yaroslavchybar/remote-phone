@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">RemotePhone</string>
+    <string name="app_name">RemotePhone Local</string>
     <string name="accessibility_description">RemotePhone uses this service to receive touch and gesture commands from your computer, enabling remote control of your phone without USB debugging.</string>
-    <string name="ime_label">RemotePhone Keyboard</string>
-    <string name="tile_label">Mirroring</string>
+    <string name="ime_label">RemotePhone Local Keyboard</string>
+    <string name="tile_label">Mirroring (Local)</string>
     <string name="tile_denied">Screen capture not allowed</string>
 </resources>

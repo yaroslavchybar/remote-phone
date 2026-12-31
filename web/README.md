@@ -1,17 +1,17 @@
 # RemotePhone Web
 
 A static browser client for the RemotePhone Android app: two files (`index.html`, `remotephone.js`),
-no build step, no dependencies, no server-side code. It speaks the same protocol as the Python desktop
+no build step, no dependencies, no server-side code. It speaks the same protocol as the C++ desktop
 client, so the Android app needs no changes.
 
-| Desktop client (Python)        | Web client (browser built-ins)              |
+| Desktop client (C++)        | Web client (browser built-ins)              |
 |--------------------------------|---------------------------------------------|
-| websocket-client over TLS      | `WebSocket` (`wss://`)                     |
-| PyAV / FFmpeg H.264 decoder    | WebCodecs `VideoDecoder` (hardware, Annex-B) |
-| QImage / PyQt6 widget          | `<canvas>` 2D, newest frame per animation frame |
-| sounddevice (PCM s16le 44.1k)  | Web Audio `AudioBufferSourceNode` scheduling |
+| QWebSocket over TLS      | `WebSocket` (`wss://`)                     |
+| FFmpeg H.264 decoder    | WebCodecs `VideoDecoder` (hardware, Annex-B) |
+| QImage / Qt 6 widget          | `<canvas>` 2D, newest frame per animation frame |
+| QAudioSink (PCM s16le 44.1k)  | Web Audio `AudioBufferSourceNode` scheduling |
 | QSettings (id + secret)        | `localStorage`                              |
-| hmac / hashlib                 | WebCrypto `crypto.subtle` HMAC-SHA256       |
+| QMessageAuthenticationCode                 | WebCrypto `crypto.subtle` HMAC-SHA256       |
 | Qt mouse / wheel / key events  | Pointer, wheel, keyboard and paste events   |
 
 No WebAssembly is needed. Video is decoded natively in one of two ways:
@@ -21,9 +21,7 @@ No WebAssembly is needed. Video is decoded natively in one of two ways:
 
 ## Use
 
-1. Use the hosted copy at <https://dpk404.github.io/remote-phone/> (deployed from this folder on every
-   release), host the `web/` folder anywhere static (nginx, `python3 -m http.server`), or open
-   `index.html` directly. Over `https://`, `http://localhost` or `file://` WebCodecs is used; elsewhere the MSE fallback.
+1. Serve `web/` with a static web server or open `index.html` directly. Over `https://`, `http://localhost` or `file://` WebCodecs is used; elsewhere the MSE fallback.
 2. Start mirroring on the phone and note its IP.
 3. **Once per browser:** open `https://<phone-ip>:8765` and accept the self-signed certificate warning
    (the page itself will then show an error; that is fine). The client shows this link if the first connection fails.
@@ -57,15 +55,16 @@ When the phone already knows a client it sends a challenge that must be answered
 
 ## Testing without a phone
 
-`test/mock_phone.py` implements the phone side (approval, challenge/auth, H.264 test pattern, a 440 Hz tone
+The C++ `mock_phone` target implements the phone side (approval, challenge/auth, H.264 test pattern, a 440 Hz tone
 when audio is on, clipboard on copy) and prints every command it receives:
 
 ```sh
-uv venv /tmp/rp-venv && uv pip install --python /tmp/rp-venv/bin/python websockets av numpy
-/tmp/rp-venv/bin/python web/test/mock_phone.py           # ws://localhost:8765
-/tmp/rp-venv/bin/python web/test/mock_phone.py --tls     # wss:// with a throwaway cert, prints its fingerprint
+# Requires ffmpeg with libx264 on PATH. TLS also needs the openssl CLI.
+cmake --build build/native --target mock_phone
+build/native/mock_phone          # ws://127.0.0.1:8765
+build/native/mock_phone --tls    # wss:// with a temporary certificate
 ```
 
-Type `ws://localhost` as host to use plain WebSocket against the mock. `test/e2e_cdp.mjs` drives a headless
+Type `ws://127.0.0.1` as host to use plain WebSocket against the mock. `test/e2e_cdp.mjs` drives a headless
 Chromium over CDP (connect, decode, tap, drag, long press, back, scroll, keys, copy) and saves a screenshot.
 The mock offers live touch, so presses arrive as `touch` down, move and up.

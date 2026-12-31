@@ -2,13 +2,15 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.png">
-    <img src="https://raw.githubusercontent.com/dpk404/remote-phone/main/assets/logo-badge.png" alt="RemotePhone" width="420">
+    <img src="assets/logo-badge.png" alt="RemotePhone" width="420">
   </picture>
 </p>
 
 <p align="center">
   <strong>Mirror and control your Android phone from your desktop, no USB debugging required.</strong>
 </p>
+
+**RemotePhone Local** is a fork of [dpk404/remote-phone](https://github.com/dpk404/remote-phone). It uses a native C++ desktop client and adds startup and recovery notifications on Android.
 
 RemotePhone is a two-part system: an Android app that captures and streams your phone's screen, and a client that displays the stream and lets you control the phone with your mouse and keyboard. The client is a desktop app for Linux, macOS and Windows, or a page in your browser.
 
@@ -35,9 +37,9 @@ Unlike scrcpy (which requires ADB/USB debugging), RemotePhone works entirely ove
 ┌──────────────────────┐    WebSocket over TLS (WiFi)     ┌──────────────────────┐
 │    Android Phone     │ <------------------------------> │   Desktop Client     │
 │                      │                                  │                      │
-│  MediaProjection --> │  H.264 video frames ---------->  │  PyAV decoder        │
-│  MediaCodec H.264    │  Raw PCM audio --------------->  │  sounddevice player  │
-│  AudioPlaybackCapt.  │  <-- Touch/key JSON commands --  │  PyQt6 display       │
+│  MediaProjection --> │  H.264 video frames ---------->  │  FFmpeg decoder      │
+│  MediaCodec H.264    │  Raw PCM audio --------------->  │  Qt audio output     │
+│  AudioPlaybackCapt.  │  <-- Touch/key JSON commands --  │  Qt 6 display        │
 │  AccessibilityServ.  │                                  │  Mouse/keyboard      │
 └──────────────────────┘                                  └──────────────────────┘
 ```
@@ -48,44 +50,50 @@ The browser client takes the desktop client's place, with WebCodecs and Web Audi
 
 ## Setup
 
-### 1. Android App
+### Android
 
-Android 7.0+. Audio mirroring needs Android 10+.
+Use Android 7 or later. Audio capture requires Android 10 or later. The fork uses `com.remotephone.local` and stores its own pairing information. Stop mirroring in other editions before starting this one because both listen on port 8765.
 
-1. Install it from [F-Droid](https://f-droid.org/packages/com.remotephone/) or download the APK from [Releases](https://github.com/dpk404/remote-phone/releases). To build it yourself, open `android/` in Android Studio and click **Run**
-2. **Android 13+ only:** Go to **Settings -> Apps -> RemotePhone -> ⋮ menu -> "Allow restricted settings"** (required for sideloaded apps to use accessibility)
-3. Open the app and tap **Remote control** under Setup -> find **RemotePhone** -> **Enable** it
+1. Build from `android/` with JDK 17 and the Gradle wrapper. Use `./gradlew assembleDebug testDebugUnitTest` on macOS or Linux, or `.\gradlew.bat assembleDebug testDebugUnitTest` on Windows. Install the debug APK from `app/build/outputs/apk/debug/` for development. For release builds, use a private signing key with the properties in [the Android build file](android/app/build.gradle.kts), then run `assembleRelease`. Keep that key for future updates.
+2. Open the app once and allow notifications. Under **Remote control**, enable the matching Accessibility service. On Android 13 and later, sideloaded apps may need **Allow restricted settings** in Android’s app info menu.
+3. In Settings, leave **Ask before a computer connects** on. Turn on **Remember allowed computers** before approving a trusted computer for the first time.
 
-### 2. Desktop Client (Linux, macOS, Windows)
+### Startup and recovery
 
-Needs Python 3.10+.
+After the first unlock following a reboot, the app can post a **Ready to mirror** notification. Tap it to open Android’s screen-sharing request. The app never saves or replays capture permission. Disable the prompt under **Settings → Startup and recovery**.
 
-```bash
-sudo apt install libportaudio2   # Linux only (Debian/Ubuntu), for audio playback
-pip install remote-phone
-remotephone
+During a live session, the phone can rebuild a failed encoder up to three times per minute. If capture cannot continue, or Android restarts the interrupted foreground service after process death, the app offers a fresh sharing request by notification. Intentional stops and revoked screen sharing end the session. Android may defer or suppress recovery if the app is force-stopped, notifications are blocked, or background execution is restricted.
+
+The desktop reconnects after a transport failure, with delays from 1 to 10 seconds. A rejection or explicit disconnect stops retries. If the phone’s IP address changes, choose **Scan again**.
+
+### Desktop
+
+Build with a C++17 compiler, CMake 3.22+, Qt 6.4+ (Widgets, Network, WebSockets, Multimedia and SVG), and FFmpeg development libraries (avcodec, avutil and swscale). Tests use Qt Test. Node runs the optional web fingerprint check.
+
+```sh
+cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native --config Release --parallel
+ctest --test-dir build/native -C Release --output-on-failure
 ```
 
-**From source:** clone the repo, or take `RemotePhone-linux-<version>.tar.gz` from [Releases](https://github.com/dpk404/remote-phone/releases). `./run.sh` on Linux and macOS creates a virtual environment and installs the package into it (Linux also needs `python3-venv`). On Windows, run `pip install -e .` in a virtual environment, then `remotephone`.
+On Windows, use an x64 Visual Studio developer shell and pass `-DCMAKE_PREFIX_PATH=<Qt kit>` and `-DFFMPEG_ROOT=<FFmpeg shared SDK>` when configuring. Put both SDK bin directories on PATH for tests. Install with `cmake --install build/native --config Release --prefix dist`, then run `windeployqt --release --no-ffmpeg dist/RemotePhone.exe`. The install step copies the linked FFmpeg DLLs. Keep Qt’s TLS, Windows audio, platform and SVG plugins alongside the executable.
 
-**macOS app (no Python needed):** download `RemotePhone-<version>-macos-arm64.dmg` from [Releases](https://github.com/dpk404/remote-phone/releases) and drag RemotePhone into Applications. The app is not notarized, so macOS blocks the first launch: click **Open Anyway** in **System Settings -> Privacy & Security**, or run `xattr -d com.apple.quarantine /Applications/RemotePhone.app`. To build it yourself: `pip install -e . pyinstaller && tools/build_mac.sh`.
+Run **RemotePhone** from the build directory or app bundle. Use `--connect HOST` and optionally `--port PORT` for a direct connection. `--verify` exits after the first decoded frame or fails after 25 seconds. `--verbose` reports video dimensions.
 
-### 3. Web Client (optional, nothing to install)
+### Browser
 
-A static browser client: mirroring, control, typing, clipboard and audio, without the network scan, so you type the phone's address. Use the hosted copy at <https://dpk404.github.io/remote-phone/> or open `web/index.html` directly. Open `https://<phone-ip>:8765` once to accept the phone's certificate, then connect. See [web/README.md](https://github.com/dpk404/remote-phone/blob/main/web/README.md).
-
----
+Open [web/index.html](web/index.html) or serve the web directory on a trusted host. See [the web guide](web/README.md) for certificate setup.
 
 ## Usage
 
 1. **On your phone:** open RemotePhone, tap **Start mirroring** and grant the screen capture permission
-2. **On your computer:** run the desktop client. It scans the network and connects if it finds one phone. With several, pick one from the list. If none shows up, enter the phone's IP (shown in the app) and click **Connect to address**; the last address is remembered
+2. **On your computer** open RemotePhone. It tries the last address first and scans on first use. Choose a phone, or enter the address shown in the Android app and click **Connect to address**.
 3. **Back on the phone:** tap **Allow** on the connection request, which shows as a notification and as a card on the app's main screen. The picture shows up at once
 4. **To finish:** tap **Stop mirroring** in the app, or **Stop** on its notification
 
 The **Mirroring** tile does steps 1 and 4 without opening the app. Add it once in the Quick Settings editor, then tap it to start (Android still asks for the screen capture permission) and tap it again to stop.
 
-Two switches on the Connect screen turn off the scan at launch and the once-per-launch check with PyPI for a newer version.
+The Connect page lets you disable automatic connection or the once-per-launch GitHub release check.
 
 ### Who may connect
 
@@ -130,13 +138,13 @@ Back, Home, Recents, Alerts and Lock are also buttons under the picture.
 
 ### Typing
 
-On Android 13+ typing goes through the phone's real input pipeline with nothing to set up, including text fields inside web pages. On Android 12 and older, enable and select the **RemotePhone Keyboard** (the Remote typing row under Setup opens the settings) for the same result; without it, typing falls back to accessibility text actions, which some apps and browsers ignore. On a PIN pad such as the lock screen, digits press the matching on-screen buttons and Enter presses the confirm button.
+On Android 13+ typing goes through the phone's real input pipeline with nothing to set up, including text fields inside web pages. On Android 12 and older, enable and select the **RemotePhone Local Keyboard** (the Remote typing row under Setup opens the settings) for the same result; without it, typing falls back to accessibility text actions, which some apps and browsers ignore. On a PIN pad such as the lock screen, digits press the matching on-screen buttons and Enter presses the confirm button.
 
-Copy and cut reach the desktop clipboard on Android 13+. On Android 10 to 12 that needs the RemotePhone Keyboard selected.
+Copy and cut reach the desktop clipboard on Android 13+. On Android 10 to 12 that needs the RemotePhone Local Keyboard selected.
 
 ### Audio
 
-Click the speaker button above the picture in the desktop client, or switch on **Mirror audio too** in the phone app; each side follows the other. The phone speaker is muted while audio is streamed. Requires Android 10+, and `libportaudio2` on Linux.
+Click the speaker button above the picture in the desktop client, or switch on **Mirror audio too** in the phone app; each side follows the other. The phone speaker is muted while audio is streamed. Requires Android 10+ and a stereo output that supports 44.1 kHz PCM.
 
 The first time, turn it on in the phone app: Android asks for the record audio permission there, which it requires for capturing the phone's own sound. The microphone is never recorded. Until the permission is given, the client's speaker button switches back off.
 
@@ -146,7 +154,7 @@ Android only hands over the sound of apps that allow it. Calls, and apps that op
 
 ## Protocol
 
-WebSocket over TLS on port **8765**, with a self-signed certificate the phone keeps in its keystore, or one you imported. H.264 video and PCM audio go to the client, and JSON commands come back. The message formats, the handshake and the encoder settings are in [PROTOCOL.md](https://github.com/dpk404/remote-phone/blob/main/PROTOCOL.md).
+WebSocket over TLS on port **8765**, with a self-signed certificate the phone keeps in its keystore, or one you imported. H.264 video and PCM audio go to the client, and JSON commands come back. The message formats, the handshake and the encoder settings are in [PROTOCOL.md](PROTOCOL.md).
 
 ## Known Limitations
 

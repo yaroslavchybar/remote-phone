@@ -133,7 +133,7 @@ class ScreenCaptureService : Service() {
     // Network
     private var webSocketServer: MirrorWebSocketServer? = null
 
-    private var isRunning = false
+    @Volatile private var isRunning = false
     private var screenWidth = 0
     private var screenHeight = 0
     private var density = 0
@@ -141,6 +141,7 @@ class ScreenCaptureService : Service() {
     // The stream is encoded smaller than the screen when the encoder cannot keep up at full size
     // (see readVideoEncoder). It only ever steps down, and starts again at full size next session.
     private var sizeStep = 0
+    private var retries = RetryBudget()
     private val encWidth get() = scaled(screenWidth)
     private val encHeight get() = scaled(screenHeight)
     private fun scaled(pixels: Int) =
@@ -161,6 +162,12 @@ class ScreenCaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A sticky service recreation has no projection token. Only offer a fresh user request.
+        if (intent == null && !isRunning) {
+            RecoveryNotice.show(this)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_START -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
@@ -171,8 +178,13 @@ class ScreenCaptureService : Service() {
                     intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
                 if (data != null && resultCode == Activity.RESULT_OK) {
-                    startCapture(resultCode, data)
-                    if (intent.getBooleanExtra(EXTRA_AUDIO, false)) setAudioEnabled(true)
+                    try {
+                        startCapture(resultCode, data)
+                        if (intent.getBooleanExtra(EXTRA_AUDIO, false)) setAudioEnabled(true)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Could not start capture", e)
+                        interrupted()
+                    }
                 }
             }
             ACTION_STOP -> {
@@ -186,7 +198,14 @@ class ScreenCaptureService : Service() {
                 if (!isRunning) stopSelf()
             }
         }
-        return START_NOT_STICKY
+        return if (isRunning && Prefs.recovery(this)) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun interrupted() {
+        stopCapture()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        RecoveryNotice.show(this)
     }
 
     // Android 11+ only lets a background service record when its foreground type includes microphone,
@@ -211,6 +230,8 @@ class ScreenCaptureService : Service() {
 
     private fun startCapture(resultCode: Int, data: Intent) {
         if (isRunning) return
+        retries = RetryBudget()
+        RecoveryNotice.cancel(this)
 
         // Create notification channel and start foreground
         createNotificationChannel()
@@ -235,10 +256,10 @@ class ScreenCaptureService : Service() {
         readScreenSize()
 
         val encoder = createEncoder()
-        val surface = encoder.createInputSurface()
-        encoder.start()
         videoEncoder = encoder
+        val surface = encoder.createInputSurface()
         inputSurface = surface
+        encoder.start()
 
         virtualDisplay = createDisplay(surface)
 
@@ -253,7 +274,10 @@ class ScreenCaptureService : Service() {
             onClientsChanged = { mainHandler.post(publishClients) },
             onApprovalRequest = { id, label -> requestApproval(id, label) },
             onKeyFrameNeeded = { requestKeyFrame() },
-            onBitrate = { setBitrate(it) }
+            onBitrate = { setBitrate(it) },
+            onListenFailure = { server ->
+                mainHandler.post { if (isRunning && webSocketServer === server) interrupted() }
+            }
         )
         // Everything, video included, travels inside TLS under the phone's own certificate
         webSocketServer!!.setWebSocketFactory(DefaultSSLWebSocketServerFactory(Tls.serverContext(this)))
@@ -360,21 +384,30 @@ class ScreenCaptureService : Service() {
         null, null
     )
 
+    private fun releaseEncoder(codec: MediaCodec?, surface: Surface?) {
+        runCatching { codec?.stop() }
+        runCatching { codec?.release() }
+        runCatching { surface?.release() }
+    }
+
     /**
      * Swap in an encoder at the new screen size. Android 14 allows a single createVirtualDisplay
      * per MediaProjection, so it resizes; Android 13 does not rescale a resized display, so it recreates.
      */
     private fun restartVideo() {
+        if (!isRunning) return
         try {
             val old = videoEncoder
-            val oldSurface = inputSurface
-            val oldThread = videoThread
+            virtualDisplay?.setSurface(null)
+            videoEncoder = null
+            videoThread?.join(500)
+            releaseEncoder(old, inputSurface)
+            inputSurface = null
             val encoder = createEncoder()
+            videoEncoder = encoder
             val surface = encoder.createInputSurface()
-            encoder.start()
-            videoEncoder = encoder  // the old reader loop exits on this swap
             inputSurface = surface
-            oldThread?.join(500)
+            encoder.start()
             // Resize before attaching, so the new surface only ever sees the new projection
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 virtualDisplay?.resize(encWidth, encHeight, density)
@@ -382,13 +415,6 @@ class ScreenCaptureService : Service() {
             } else {
                 virtualDisplay?.release()
                 virtualDisplay = createDisplay(surface)
-            }
-            try {
-                old?.stop()
-                old?.release()
-                oldSurface?.release()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error releasing old encoder", e)
             }
             // Clients learn the new size before the first frame at that size arrives
             webSocketServer?.updateScreenSize(encWidth, encHeight)
@@ -398,7 +424,8 @@ class ScreenCaptureService : Service() {
             videoThread = Thread({ readVideoEncoder(encoder) }, "VideoEncoderThread").apply { start() }
             Log.i(TAG, "Video restarted at ${encWidth}x${encHeight} for a ${screenWidth}x${screenHeight} screen")
         } catch (e: Exception) {
-            Log.e(TAG, "Video restart after rotation failed", e)
+            Log.e(TAG, "Video restart failed", e)
+            interrupted()
         }
     }
 
@@ -490,7 +517,13 @@ class ScreenCaptureService : Service() {
                     encoder.releaseOutputBuffer(index, false)
                 }
             } catch (e: Exception) {
-                if (isRunning && videoEncoder === encoder) Log.e(TAG, "Video encoder read error", e)
+                mainHandler.post {
+                    if (!isRunning || videoEncoder !== encoder) return@post
+                    Log.e(TAG, "Video encoder read error", e)
+                    if (retries.take(android.os.SystemClock.elapsedRealtime())) restartVideo()
+                    else interrupted()
+                }
+                return
             }
         }
     }
@@ -584,12 +617,19 @@ class ScreenCaptureService : Service() {
         while (audioRecord === record && isRunning) {
             try {
                 val bytesRead = record.read(buffer, 0, buffer.size)
+                if (bytesRead < 0) throw IllegalStateException("Audio read failed ($bytesRead)")
                 if (bytesRead > 0) {
                     val timestamp = (System.nanoTime() / 1_000_000).toInt()
                     sendFrame(FRAME_AUDIO_DATA, timestamp, buffer.copyOf(bytesRead))
                 }
             } catch (e: Exception) {
-                if (audioRecord === record) Log.e(TAG, "Audio capture error", e)
+                mainHandler.post {
+                    if (audioRecord === record) {
+                        Log.e(TAG, "Audio capture error", e)
+                        setAudioEnabled(false)
+                    }
+                }
+                return
             }
         }
     }
@@ -603,7 +643,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun stopCapture() {
-        if (!isRunning) return
+        if (!isRunning && mediaProjection == null && videoEncoder == null) return
         isRunning = false
         MirrorTileService.refresh(this)
         mainHandler.post { onClientsChanged?.invoke(null) }
@@ -616,14 +656,8 @@ class ScreenCaptureService : Service() {
         audioThread?.interrupt()
 
         // Release video encoder
-        try {
-            virtualDisplay?.release()
-            videoEncoder?.stop()
-            videoEncoder?.release()
-            inputSurface?.release()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error releasing video encoder", e)
-        }
+        runCatching { virtualDisplay?.release() }
+        releaseEncoder(videoEncoder, inputSurface)
 
         // Stop MediaProjection
         try {

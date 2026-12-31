@@ -1,7 +1,7 @@
 /*
  * RemotePhone Web — a static, dependency-free browser client for the RemotePhone Android app.
  *
- * Same wire protocol as the Python desktop client (remotephone/network/ws_client.py):
+ * Same wire protocol as the C++ desktop client (desktop/session.cpp):
  *   - wss://<phone>:8765, binary frames with a 9-byte header [type u8][timestamp u32 BE][size u32 BE]
  *   - H.264 Annex-B video  -> WebCodecs VideoDecoder (hardware decode, no WASM needed)
  *   - PCM s16le 44.1 kHz stereo audio -> Web Audio
@@ -478,7 +478,7 @@ class AudioPipeline {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Input: pointer / wheel / keyboard -> phone JSON commands (ported from input_handler.py)
+// Input: pointer / wheel / keyboard -> phone JSON commands (see desktop/input.cpp)
 // ---------------------------------------------------------------------------------------------
 
 const TAP_THRESHOLD = 10;          // px (phone space) before a press becomes a swipe

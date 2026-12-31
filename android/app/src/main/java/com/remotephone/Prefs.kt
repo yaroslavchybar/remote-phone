@@ -5,6 +5,8 @@ import org.json.JSONObject
 
 /** Who may connect. Read at decision time, so a change applies to the next hello. */
 object Prefs {
+    const val RECOVERY = "recovery_notifications"
+    fun recovery(ctx: Context) = prefs(ctx).getBoolean(RECOVERY, true)
     const val ASK = "ask_before_connect"      // the owner must allow a new computer on the phone
     const val REMEMBER = "remember_clients"   // Allow also remembers the computer for later sessions
     const val MULTIPLE = "allow_multiple"     // more than one computer at a time

@@ -54,78 +54,54 @@ jobs:
           path: RemotePhone-*.apk
 
   bundle-client:
-    name: Bundle Linux Client
-    runs-on: ubuntu-latest
-
+    name: Build C++ desktop source and test Linux
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-
-      - name: Create client tarball
+      - name: Install build dependencies
         run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          tar -czf RemotePhone-linux-${VERSION}.tar.gz \
-            --transform "s|^|RemotePhone-linux-${VERSION}/|" \
-            run.sh pyproject.toml README.md LICENSE remotephone/
-
-      - name: Upload client artifact
-        uses: actions/upload-artifact@v7
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev qt6-svg-dev qt6-websockets-dev qt6-multimedia-dev libavcodec-dev libavutil-dev libswscale-dev
+      - name: Build and test
+        run: |
+          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native --parallel 2
+          ctest --test-dir build/native --output-on-failure
+      - name: Archive desktop sources
+        run: |
+          git archive --prefix=RemotePhone/ --format=tar.gz -o "RemotePhone-desktop-${GITHUB_REF_NAME}.tar.gz" HEAD CMakeLists.txt desktop remotephone tools tests web README.md LICENSE PROTOCOL.md assets
+      - uses: actions/upload-artifact@v7
         with:
-          name: linux-client
-          path: RemotePhone-linux-*.tar.gz
+          name: desktop
+          path: RemotePhone-desktop-*.tar.gz
 
   build-mac:
-    name: Build macOS Client
     runs-on: macos-latest
-
     steps:
       - uses: actions/checkout@v5
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-
-      - name: Build app and DMG
+      - name: Build and bundle
         run: |
-          pip install -e . pyinstaller
-          tools/build_mac.sh
-
-      - name: Upload macOS client artifact
-        uses: actions/upload-artifact@v7
+          brew install qt ffmpeg
+          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" -DFFMPEG_ROOT="$(brew --prefix ffmpeg)"
+          cmake --build build/native --parallel 2
+          ctest --test-dir build/native --output-on-failure
+          cd build/native
+          "$(brew --prefix qt)/bin/macdeployqt" RemotePhone.app -dmg
+          mv RemotePhone.dmg "RemotePhone-macOS-${GITHUB_REF_NAME}.dmg"
+      - uses: actions/upload-artifact@v7
         with:
           name: mac-client
-          path: dist/RemotePhone-*.dmg
+          path: build/native/RemotePhone-*.dmg
 
   create-release:
-    name: Create GitHub Release
     needs: [build-apk, bundle-client, build-mac]
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v5
-
-      - name: Download APK
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          name: apk
-
-      - name: Download Linux client
-        uses: actions/download-artifact@v8
-        with:
-          name: linux-client
-
-      - name: Download macOS client
-        uses: actions/download-artifact@v8
-        with:
-          name: mac-client
-
+          merge-multiple: true
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          gh release create "v${VERSION}" \
-            --title "RemotePhone v${VERSION}" \
-            --generate-notes \
-            RemotePhone-*.apk \
-            RemotePhone-linux-${VERSION}.tar.gz \
-            RemotePhone-*.dmg
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes RemotePhone-*.apk RemotePhone-desktop-*.tar.gz RemotePhone-*.dmg

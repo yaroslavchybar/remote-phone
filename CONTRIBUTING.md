@@ -17,15 +17,17 @@ The Android app is the server. Every client, desktop or otherwise, speaks the pr
 ## Code
 
 - Comment only what the code does not say by itself.
-- No new dependency when the standard library or a few lines do the job. The desktop client has four runtime dependencies, listed in `pyproject.toml`; keep it that way.
-- Non-trivial logic comes with the smallest check that fails when it breaks: a plain script with asserts in `tests/`, run from the repo root with `python -m tests.<name>`. No test framework.
+- Declare native dependencies in `CMakeLists.txt`. Format desktop sources with clang-format.
+- Add Qt Test cases in `tests/phone_tests.cpp` and run `ctest --test-dir build/native --output-on-failure`. For a full TLS pairing and decoding check, start `mock_phone --tls --port 18765` with FFmpeg and OpenSSL on PATH and set `REMOTE_PHONE_TEST_PORT=18765` in the test environment.
+- Build the optional `generate_icons` target to render artwork using Qt SVG. Run it from the repository root. Pass a separate output directory to preview the results.
+- Run `./gradlew testDebugUnitTest assembleDebug` from the Android directory after Android changes.
 - Keep the diff to the change at hand. Unrelated cleanups go in their own pull request.
 
 ## Pull requests
 
 - Say what you tested and on what: phone model and Android version, and the client's OS or browser.
 - Mention whether the protocol changed. If it did, see above.
-- For anything that touches the desktop client, run `python -m tests.test_input_handler` and `python -m tests.test_video_widget`.
+- Include the desktop and Android versions used for interoperability tests.
 
 Pull requests are squash merged, so commit messages on your branch can be whatever helps you work.
 

@@ -70,6 +70,14 @@ class SettingsActivity : ComponentActivity() {
         bind(R.id.askToggle, Prefs.ASK, Prefs.ask(this))
         bind(R.id.rememberToggle, Prefs.REMEMBER, Prefs.remember(this))
         bind(R.id.multipleToggle, Prefs.MULTIPLE, Prefs.multiple(this))
+        findViewById<Switch>(R.id.recoveryToggle).apply {
+            isChecked = Prefs.recovery(context)
+            setOnCheckedChangeListener { _, enabled ->
+                Prefs.set(context, Prefs.RECOVERY, enabled)
+                if (enabled) RecoveryNotice.requestPermission(this@SettingsActivity)
+                else RecoveryNotice.cancel(context)
+            }
+        }
 
         findViewById<View>(R.id.backButton).setOnClickListener { finish() }
         findViewById<View>(R.id.forgetButton).setOnClickListener {
@@ -82,7 +90,7 @@ class SettingsActivity : ComponentActivity() {
         findViewById<TextView>(R.id.versionText).text = "${info.versionName} (${PackageInfoCompat.getLongVersionCode(info)})"
         findViewById<View>(R.id.sourceRow).setOnClickListener {
             try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/dpk404/remote-phone")))
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/yaroslavchybar/remote-phone")))
             } catch (_: ActivityNotFoundException) {}
         }
     }
