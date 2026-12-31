@@ -41,9 +41,11 @@ class Window : public QMainWindow {
     QString name;
     QSize resolution;
     int frameCount = 0;
+    bool blankLastTick = false;
     bool live = false, control = true, requestedAudio = false, liveTouch = false;
     bool canPauseVideo = false;
     void syncVideo();
+    void updateStats();
     void buildSetup();
     void buildViewer();
     void begin(const QString& host);

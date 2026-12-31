@@ -247,16 +247,49 @@ void Window::buildViewer() {
             this, "RemotePhone shortcuts",
             "Click, hold, drag or scroll to control your phone.\nRight / middle click or Esc   Back\nHome   "
             "Home screen\nF2   Recent apps\nF5   Notifications\nF6   Quick Settings\nF10   Lock screen\nF11  "
-            " Fullscreen\nCtrl+A / C / X / V   Select, copy, cut or paste\n\nUse Cmd on macOS.");
+            " Fullscreen\nCtrl+A / C / X / V   Select, copy, cut or paste\n\nUse Cmd on macOS.\n\n"
+            "If the app is black but the phone bars are visible, the app may block screen sharing. "
+            "Finish that step on the phone.\n\n"
+            "Tap the RemotePhone keyboard strip on the phone to switch keyboards.");
     });
-    connect(&fps, &QTimer::timeout, this, [this] {
-        if (control && (!notice.isValid() || notice.elapsed() > 4000))
+    connect(&fps, &QTimer::timeout, this, &Window::updateStats);
+}
+
+// A shared frame has no window flags. Look for a black app area with visible system
+// bars, and only offer a possible explanation after two consecutive samples.
+static bool blankAppArea(const QImage& image) {
+    const int w = image.width(), h = image.height();
+    if (w < 100 || h < 100)
+        return false;
+    for (int y = h / 12; y < h * 5 / 6; y += h / 80) {
+        for (int x = w / 32; x < w * 31 / 32; x += w / 64) {
+            const QRgb pixel = image.pixel(x, y);
+            if (qMax(qRed(pixel), qMax(qGreen(pixel), qBlue(pixel))) > 12)
+                return false;
+        }
+    }
+    for (int y = 0; y < h / 20; y += 2) {
+        for (int x = 0; x < w; x += 3) {
+            if (qGray(image.pixel(x, y)) > 100 || qGray(image.pixel(x, h - 1 - y)) > 100)
+                return true;
+        }
+    }
+    return false;
+}
+
+void Window::updateStats() {
+    const bool blank = blankAppArea(screen.frame);
+    if (control && (!notice.isValid() || notice.elapsed() > 4000)) {
+        if (blank && blankLastTick)
+            stats.setText("This app may block sharing. Check your phone.");
+        else
             stats.setText(QString("%1 × %2  ·  %3 fps")
                               .arg(resolution.width())
                               .arg(resolution.height())
                               .arg(frameCount));
-        frameCount = 0;
-    });
+    }
+    blankLastTick = blank;
+    frameCount = 0;
 }
 void Window::discover() {
     if (session.active())
@@ -338,6 +371,7 @@ void Window::changeEvent(QEvent* event) {
         syncVideo();
 }
 void Window::syncVideo() {
+    blankLastTick = false;
     frameCount = 0;
     if (isMinimized())
         fps.stop();
@@ -351,6 +385,7 @@ void Window::showFrame(QImage frame) {
         return;
     const bool resized = resolution != frame.size();
     if (resized) {
+        blankLastTick = false;
         resolution = frame.size();
         if (!isFullScreen() && !isMaximized() && !isMinimized()) {
             auto bounds = QMainWindow::screen()->availableGeometry();

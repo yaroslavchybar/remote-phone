@@ -1,6 +1,7 @@
 #include "window.h"
 #include <QClipboard>
 #include <QMessageAuthenticationCode>
+#include <QPainter>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QVersionNumber>
@@ -211,6 +212,30 @@ class ClientTests : public QObject {
         QCOMPARE(w.pages.currentWidget(), &w.setup);
         QCOMPARE(w.status.text(), "Disconnected on the phone");
         QVERIFY(QVersionNumber::fromString("2.10.0") > QVersionNumber::fromString("2.9.1"));
+    }
+    void blackAppHint() {
+        Window w;
+        w.beginStream();
+        QImage picture(480, 960, QImage::Format_RGB32);
+        picture.fill(Qt::black);
+        w.showFrame(picture);
+        w.updateStats();
+        w.updateStats();
+        QVERIFY(w.stats.text().contains("fps"));
+        QPainter painter(&picture);
+        painter.fillRect(30, 5, 50, 16, Qt::white);
+        painter.fillRect(0, 850, 480, 60, Qt::darkGray);
+        painter.end();
+        w.showFrame(picture);
+        w.updateStats();
+        QVERIFY(w.stats.text().contains("fps"));
+        w.updateStats();
+        QVERIFY(w.stats.text().contains("may block sharing"));
+        picture.fill(Qt::darkGray);
+        w.showFrame(picture);
+        w.updateStats();
+        QVERIFY(w.stats.text().contains("fps"));
+        w.reset("Done", false);
     }
     void loopback() {
         const auto port = qEnvironmentVariableIntValue("REMOTE_PHONE_TEST_PORT");
