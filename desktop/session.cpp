@@ -112,7 +112,6 @@ void Session::open() {
                {"maxFps", 60},
                {"maxWidth", 1920},
                {"maxHeight", 1920},
-               {"videoBitrate", 20000000},
                {"audioBitrate", 128000}});
         keepalive.start(5000);
     });

@@ -149,13 +149,19 @@ void Screen::reset() {
     input = {};
     update();
 }
-void Screen::paintEvent(QPaintEvent*) {
+void Screen::paintEvent(QPaintEvent* event) {
     QPainter paint(this);
-    paint.fillRect(rect(), Qt::black);
     paint.setRenderHint(QPainter::SmoothPixmapTransform);
-    if (!frame.isNull())
-        paint.drawImage(fitPicture(size(), frame.size()), frame);
-    else {
+    if (!frame.isNull()) {
+        // RGB32 covers the whole picture. Only clear the surrounding letterbox.
+        auto picture = fitPicture(size(), frame.size());
+        if (!picture.contains(event->rect())) {
+            for (const auto& bar : event->region().subtracted(picture))
+                paint.fillRect(bar, Qt::black);
+        }
+        paint.drawImage(picture, frame);
+    } else {
+        paint.fillRect(rect(), Qt::black);
         paint.setPen(Qt::lightGray);
         paint.drawText(rect(), Qt::AlignCenter, "Waiting for video…");
     }

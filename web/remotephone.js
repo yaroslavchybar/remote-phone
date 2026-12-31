@@ -187,6 +187,7 @@ class VideoPipeline {
       this.decoder.reset();
       if (!this.configure()) return;
     }
+    if (!isKey && this.decoder.decodeQueueSize >= 8) this.needKey = true;
     if (!isKey && this.needKey) return;
     const data = isKey ? concatBytes(this.config, payload) : payload;
     this.ts += 16_667;
@@ -326,8 +327,6 @@ class MsePipeline {
     this.codec = null;
     this.size = [0, 0];
     this.reset();
-    const loop = () => { this.paint(); requestAnimationFrame(loop); };
-    requestAnimationFrame(loop);
   }
 
   static supported() {
@@ -355,6 +354,13 @@ class MsePipeline {
     this.detach();
     const ms = new this.MS();
     this.ms = ms; this.sb = null; this.queue = []; this.started = false; this.seq = 1; this.time = 0;
+    this.lastFrame = undefined;
+    const loop = () => {
+      if (this.ms !== ms) return;
+      this.paint();
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
     if (window.ManagedMediaSource && ms instanceof window.ManagedMediaSource) this.video.srcObject = ms;
     else this.video.src = URL.createObjectURL(ms);
     ms.addEventListener('sourceopen', () => {
@@ -426,6 +432,9 @@ class MsePipeline {
       try { this.sb.remove(0, v.currentTime - 5); } catch { /* ignore */ }
     }
     if (v.readyState < 2 || !v.videoWidth) return;
+    const count = v.getVideoPlaybackQuality?.().totalVideoFrames;
+    if (count && count === this.lastFrame) return;
+    this.lastFrame = count;
     const w = v.videoWidth, h = v.videoHeight;
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w; this.canvas.height = h; this.onSize(w, h);
@@ -645,9 +654,11 @@ class PhoneConnection {
     this.info = null;
     this.fingerprint = '';
     this.video = pickVideoPipeline((e) => this.useMse(e));
+    document.addEventListener('visibilitychange', () => this.syncVideo());
     // The phone sends a keyframe only about every 10 s. MSE needs them often to stay at the
     // live edge, and a WebCodecs decoder that lost its place needs one to restart.
     setInterval(() => {
+      if (!this.granted || (this.info?.videoPause && document.hidden)) return;
       if (this.video instanceof MsePipeline || this.video.needKey) this.sendCommand({ type: 'request_keyframe' });
     }, 1000);
     this.audio = new AudioPipeline();
@@ -706,7 +717,13 @@ class PhoneConnection {
     ws.onerror = () => { /* onclose follows with the details we can get */ };
   }
 
+  syncVideo() {
+    if (this.granted && this.info?.videoPause === true)
+      this.sendCommand({ type: 'toggle_video', enabled: !document.hidden });
+  }
+
   onOpen(ws) {
+    this.info = null;
     this.everOpened = true;
     this.attempt = 0;
     this.delay = RECONNECT_BASE;
@@ -718,7 +735,7 @@ class PhoneConnection {
       client: ('RemotePhone Web on ' + browserName()).slice(0, 40),
       id: this.clientId(),
       maxWidth: 1920, maxHeight: 1920, maxFps: 60,
-      videoBitrate: 20_000_000, audioBitrate: 128_000,
+      audioBitrate: 128_000,
     }));
   }
 
@@ -758,6 +775,7 @@ class PhoneConnection {
           setHint('A connection request is on the phone.<br>Tap <b>Allow</b> there.');
         } else if (msg.state === 'granted') {
           this.granted = true;
+          if (document.hidden) this.syncVideo();
           updateButtons();
           this.showConnected();
           setHint('Waiting for the first picture…');
@@ -883,6 +901,7 @@ class PhoneConnection {
 
   onDisconnected() {
     this.granted = false;
+    this.info = null;
     this.controlOff = false;
     this.audioAsked = false;
     this.video?.reset();

@@ -22,6 +22,7 @@ class Window : public QMainWindow {
 
   protected:
     void keyPressEvent(QKeyEvent*) override;
+    void changeEvent(QEvent*) override;
 
   private:
     Session session;
@@ -41,6 +42,8 @@ class Window : public QMainWindow {
     QSize resolution;
     int frameCount = 0;
     bool live = false, control = true, requestedAudio = false, liveTouch = false;
+    bool canPauseVideo = false;
+    void syncVideo();
     void buildSetup();
     void buildViewer();
     void begin(const QString& host);

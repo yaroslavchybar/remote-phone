@@ -66,6 +66,12 @@ During a live session, the phone can rebuild a failed encoder up to three times 
 
 The desktop reconnects after a transport failure, with delays from 1 to 10 seconds. A rejection or explicit disconnect stops retries. If the phone’s IP address changes, choose **Scan again**.
 
+### Streaming efficiency
+
+With version 2.5.2 on both devices, minimizing the desktop window or hiding a browser tab pauses video for that viewer. Audio stays connected. The phone releases its encoder after five seconds without a visible viewer and rebuilds it when a viewer returns. The Android sharing session and its notification remain active. Tap **Stop** on the phone to end sharing.
+
+The default video bitrate scales with the encoded size, from 4 to 20 Mbps. The clients can skip outdated pictures when the network or display falls behind. Lower bitrate targets can soften fine detail during fast motion.
+
 ### Desktop
 
 Build with a C++17 compiler, CMake 3.22+, Qt 6.4+ (Widgets, Network, WebSockets, Multimedia and SVG), and FFmpeg development libraries (avcodec, avutil and swscale). Tests use Qt Test. Node runs the optional web fingerprint check.

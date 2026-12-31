@@ -18,12 +18,15 @@ class Pacer {
 };
 class Decoder : public QThread {
     Q_OBJECT
+    friend class ClientTests;
+
   public:
     ~Decoder() override;
     void feed(int type, quint32 timestamp, QByteArray bytes);
     void stop();
+    QImage takeImage();
   signals:
-    void image(QImage image);
+    void imageReady();
     void needKey();
     void error(QString message);
 
@@ -36,6 +39,8 @@ class Decoder : public QThread {
     QMutex mutex;
     QWaitCondition ready;
     QQueue<Packet> queue;
+    QImage latest;
+    void publish(QImage frame);
     QByteArray config;
     bool stopping = false;
     bool overflow = false;

@@ -20,8 +20,8 @@ android {
         applicationId = "com.remotephone.local"
         minSdk = 24
         targetSdk = 34
-        versionCode = 12
-        versionName = "2.5.1"
+        versionCode = 13
+        versionName = "2.5.2"
     }
 
     signingConfigs {

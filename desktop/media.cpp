@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QMediaDevices>
 #include <cmath>
+#include <utility>
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
@@ -15,7 +16,7 @@ double Pacer::hold(quint32 timestamp, double nowMs) {
         lead = delta;
     started = true;
     lead = qMin(lead + 0.2, delta);
-    return qMax(0., lead + 15. - delta);
+    return qMax(0., lead + 8. - delta);
 }
 
 Decoder::~Decoder() {
@@ -29,9 +30,25 @@ void Decoder::stop() {
     }
     wait();
     queue.clear();
+    latest = {};
     config.clear();
     stopping = false;
     overflow = false;
+}
+// Coalesce GUI notifications so a busy window can never accumulate a queue of RGB images.
+void Decoder::publish(QImage frame) {
+    bool notify;
+    {
+        QMutexLocker guard(&mutex);
+        notify = latest.isNull();
+        latest = std::move(frame);
+    }
+    if (notify)
+        emit imageReady();
+}
+QImage Decoder::takeImage() {
+    QMutexLocker guard(&mutex);
+    return std::exchange(latest, QImage{});
 }
 void Decoder::feed(int type, quint32 ts, QByteArray data) {
     QMutexLocker guard(&mutex);
@@ -61,6 +78,8 @@ struct Codec {
     AVPacket* pkt = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     SwsContext* scaler = nullptr;
+    // One being painted, one waiting for the GUI, one writable by the decoder.
+    QImage buffers[3];
     ~Codec() {
         sws_freeContext(scaler);
         av_frame_free(&frame);
@@ -82,9 +101,18 @@ struct Codec {
             return {};
         scaler = sws_getCachedContext(scaler, w, h, AVPixelFormat(frame->format), w, h, AV_PIX_FMT_BGRA,
                                       SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
-        QImage image(w, h, QImage::Format_RGB32);
-        if (!scaler || image.isNull())
+        QImage* target = nullptr;
+        for (auto& slot : buffers) {
+            if (slot.isNull() || slot.isDetached()) {
+                if (slot.size() != QSize(w, h))
+                    slot = QImage(w, h, QImage::Format_RGB32);
+                target = &slot;
+                break;
+            }
+        }
+        if (!scaler || !target || target->isNull())
             return {};
+        auto& image = *target;
         uint8_t* dest[4] = {image.bits()};
         int stride[4] = {int(image.bytesPerLine())};
         if (sws_scale(scaler, frame->data, frame->linesize, 0, h, dest, stride) != h)
@@ -145,6 +173,16 @@ void Decoder::run() {
         }
         int result;
         while ((result = avcodec_receive_frame(codec.ctx, codec.frame)) >= 0) {
+            // Reference frames must still be decoded, but we can skip RGB conversion when behind.
+            {
+                QMutexLocker guard(&mutex);
+                if (stopping)
+                    return;
+                if (queue.size() > 3) {
+                    av_frame_unref(codec.frame);
+                    continue;
+                }
+            }
             auto frame = codec.convert();
             av_frame_unref(codec.frame);
             if (frame.isNull()) {
@@ -161,7 +199,7 @@ void Decoder::run() {
                 if (queue.size() > 3)
                     continue;
             }
-            emit image(frame);
+            publish(std::move(frame));
         }
         if (result != AVERROR(EAGAIN)) {
             keyed = false;
@@ -195,7 +233,7 @@ void Audio::enable(bool on) {
     if (!device)
         return;
     connect(&pump, &QTimer::timeout, this, &Audio::drain, Qt::UniqueConnection);
-    pump.start(8);
+    pump.setSingleShot(true);
 }
 void Audio::enqueue(QQueue<QByteArray>& q, QByteArray bytes) {
     if (q.size() >= 4)
@@ -213,13 +251,17 @@ void Audio::drain() {
         auto& head = queue.head();
         auto n = qMin<qint64>(sink->bytesFree(), head.size());
         if (n < 4)
-            return;
+            break;
         auto used = device->write(head.constData(), n - n % 4);
         if (used <= 0)
-            return;
+            break;
         head.remove(0, used);
         if (head.isEmpty())
             queue.dequeue();
     }
+    if (queue.isEmpty())
+        pump.stop();
+    else if (device && !pump.isActive())
+        pump.start(8);
 }
 } // namespace rp

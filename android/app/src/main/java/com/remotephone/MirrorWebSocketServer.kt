@@ -12,7 +12,6 @@ import org.java_websocket.handshake.ClientHandshake
 import org.java_websocket.server.WebSocketServer
 import org.json.JSONObject
 import java.net.InetSocketAddress
-import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Mac
@@ -24,7 +23,8 @@ class MirrorWebSocketServer(
     private var screenWidth: Int,
     private var screenHeight: Int,
     private val audioAvailable: Boolean,
-    private val onControlCommand: (String) -> Unit,
+    private val onControlCommand: (JSONObject) -> Unit,
+    private val onVideoDemandChanged: () -> Unit,
     private val onClientsChanged: () -> Unit,
     private val onApprovalRequest: (id: String, label: String) -> Unit,
     private val onKeyFrameNeeded: () -> Unit,
@@ -44,8 +44,6 @@ class MirrorWebSocketServer(
         const val CLOSE_REJECTED = 1008
         /** Frames queued for one client before it counts as behind; a keyframe still draining is far below this. */
         private const val MAX_QUEUED_FRAMES = 8
-        // shortcut: past 4 MB a joiner starts from a requested keyframe, raise it if joining mid-motion feels slow on big-heap phones
-        private const val MAX_GOP_BYTES = 4 * 1024 * 1024
 
         /** The computer's own name, without the prefix the RemotePhone clients put in their hello. */
         fun displayName(name: String) = name.removePrefix("RemotePhone Web on ").removePrefix("RemotePhone on ").removeSuffix(".local")
@@ -66,9 +64,9 @@ class MirrorWebSocketServer(
     // so it never sees a delta ahead of its keyframe.
     private val lock = Any()
     private var videoConfigFrame: ByteArray? = null
-    private val gop = ArrayList<ByteArray>()  // empty when over MAX_GOP_BYTES, until the next keyframe
-    private var gopBytes = 0
+    private val gop = VideoReplay()
     private val ready = HashMap<WebSocket, Watcher>()
+    private val paused = HashSet<WebSocket>()
     private val stale = HashSet<WebSocket>()  // fell behind or joined without a picture: no video until drained and a keyframe
 
     // Consent: video and control flow only to computers the owner allowed, for the mirroring
@@ -96,14 +94,36 @@ class MirrorWebSocketServer(
                 pending.remove(it.key)
             } != null
             stale.remove(conn)
+            paused.remove(conn)
             Pair(ready.remove(conn) != null, wasPending)
         }
-        if (wasReady) RemoteAccessibilityService.liftFinger()  // it may have left mid-press
+        if (wasReady) {
+            RemoteAccessibilityService.liftFinger()  // it may have left mid-press
+            onVideoDemandChanged()
+        }
         if (wasReady || wasPending) onClientsChanged()
         Log.i(TAG, "Client disconnected: ${conn.remoteSocketAddress} (code=$code)")
     }
 
     fun watchers(): List<Watcher> = synchronized(lock) { ready.values.sortedBy { it.since } }
+
+    fun needsVideo() = synchronized(lock) { ready.size > paused.size }
+
+    fun clearVideo() = synchronized(lock) {
+        videoConfigFrame = null
+        gop.clear()
+    }
+
+    private fun setVideo(conn: WebSocket, enabled: Boolean) {
+        val changed = synchronized(lock) {
+            if (conn !in ready) return
+            if (enabled) paused.remove(conn).also { if (it) stale.add(conn) }
+            else paused.add(conn)
+        }
+        if (!changed) return
+        onVideoDemandChanged()
+        if (enabled) onKeyFrameNeeded()
+    }
 
     /** Ends [id]'s connections with a normal close, which the desktop client does not retry,
      *  and drops its Allow for this session so a reconnect asks again. */
@@ -138,13 +158,14 @@ class MirrorWebSocketServer(
             // Nothing else is accepted from a client the phone has not allowed
             if (synchronized(lock) { conn !in ready }) return
             when (type) {
+                "toggle_video" -> setVideo(conn, json.getBoolean("enabled"))
                 "request_keyframe" -> onKeyFrameNeeded()
                 "toggle_audio" -> {
                     val enabled = json.getBoolean("enabled")
                     ScreenCaptureService.toggleAudio(enabled)
                 }
                 "copy", "cut" -> {
-                    onControlCommand(message)
+                    onControlCommand(json)
                     // Mirror the phone clipboard back once the action has landed.
                     // Reading works while the RemotePhone Keyboard is the selected
                     // IME (the Android 10+ background-clipboard exemption).
@@ -152,11 +173,11 @@ class MirrorWebSocketServer(
                 }
                 else -> {
                     // Forward all other messages as control commands
-                    onControlCommand(message)
+                    onControlCommand(json)
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error processing message: $message", e)
+            Log.e(TAG, "Error processing message", e)
         }
     }
 
@@ -233,22 +254,25 @@ class MirrorWebSocketServer(
      *  [secret] is handed over once, on the Allow that created it. */
     private fun grant(conn: WebSocket, id: String, name: String, secret: String?) {
         val noPicture = synchronized(lock) {
+            if (!conn.isOpen) return
+            var replayed = false
             try {
                 conn.send(approvalJson("granted", secret))
                 if (audioOn) conn.send(audioJson(true))
                 if (!controlOn) conn.send(controlJson(false))
                 videoConfigFrame?.let { conn.send(it) }
-                gop.forEach { conn.send(it) }
+                replayed = gop.replay { conn.send(it) }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send current picture to new client", e)
             }
             val address = conn.remoteSocketAddress?.address?.hostAddress ?: ""
             ready[conn] = Watcher(id, name, address, System.currentTimeMillis())
             // Without a keyframe to replay, deltas would only break its decoder
-            gop.isEmpty().also { if (it) stale.add(conn) }
+            (!replayed).also { if (it) stale.add(conn) }
         }
+        onVideoDemandChanged()
         if (noPicture) onKeyFrameNeeded()
-        conn.getAttachment<Int?>()?.takeIf { it > 0 }?.let(onBitrate)
+        onBitrate(conn.getAttachment<Int?>() ?: 0)
         onClientsChanged()
     }
 
@@ -286,6 +310,7 @@ class MirrorWebSocketServer(
         put("screenWidth", screenWidth)
         put("screenHeight", screenHeight)
         put("audioAvailable", audioAvailable)
+        put("videoPause", true)
         put("liveTouch", Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)  // accepts "touch" down/move/up
         put("androidVersion", Build.VERSION.RELEASE)
     }.toString()
@@ -366,24 +391,22 @@ class MirrorWebSocketServer(
         synchronized(lock) {
             when (type) {
                 ScreenCaptureService.FRAME_VIDEO_CONFIG -> { videoConfigFrame = frame; gop.clear() }
-                ScreenCaptureService.FRAME_VIDEO_KEY -> { gop.clear(); gop.add(frame); gopBytes = frame.size }
-                ScreenCaptureService.FRAME_VIDEO_DELTA -> if (gop.isNotEmpty()) {
-                    gop.add(frame)
-                    gopBytes += frame.size
-                    if (gopBytes > MAX_GOP_BYTES) {
-                        gop.clear()
-                        Log.i(TAG, "Replay buffer over $MAX_GOP_BYTES bytes, dropped until the next keyframe")
-                    }
-                }
+                ScreenCaptureService.FRAME_VIDEO_KEY -> gop.append(frame, key = true)
+                ScreenCaptureService.FRAME_VIDEO_DELTA -> gop.append(frame, key = false)
             }
             for (conn in ready.keys) {
                 try {
                     if (!conn.isOpen) continue
+                    val queued = (conn as WebSocketImpl).outQueue.size
+                    if (type == ScreenCaptureService.FRAME_AUDIO_DATA && queued > MAX_QUEUED_FRAMES) continue
                     if (video) {
-                        val queued = (conn as WebSocketImpl).outQueue.size
+                        if (conn in paused) continue
                         if (conn in stale) {
-                            if (queued > 1) continue
-                            if (type == ScreenCaptureService.FRAME_VIDEO_DELTA) { waiting = true; continue }
+                            if (queued > MAX_QUEUED_FRAMES) continue
+                            if (type == ScreenCaptureService.FRAME_VIDEO_DELTA) {
+                                if (queued <= 1) waiting = true
+                                continue
+                            }
                             stale.remove(conn)
                         } else if (type == ScreenCaptureService.FRAME_VIDEO_DELTA && queued > MAX_QUEUED_FRAMES) {
                             stale.add(conn)

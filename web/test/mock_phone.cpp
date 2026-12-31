@@ -83,7 +83,8 @@ class Client : public QObject {
     QString id;
     QByteArray nonce;
     int n = 0;
-    bool audio = false, started = false;
+    bool audio = false, started = false, video = true;
+    int picture = 0;
     QTimer timer;
     QElapsedTimer elapsed;
     void send(QJsonObject obj) {
@@ -104,8 +105,10 @@ class Client : public QObject {
         timer.start(0);
     }
     void tick() {
-        auto& f = pattern.frames[n % pattern.frames.size()];
-        ws->sendBinaryMessage(packet(f.first, f.second, elapsed.elapsed()));
+        if (video) {
+            auto& f = pattern.frames[picture++ % pattern.frames.size()];
+            ws->sendBinaryMessage(packet(f.first, f.second, elapsed.elapsed()));
+        }
         if (audio && n % 3 == 0) {
             QByteArray tone(4410 * 4, '\0');
             for (int k = 0; k < 4410; ++k) {
@@ -127,6 +130,7 @@ class Client : public QObject {
                   {"screenWidth", 540},
                   {"screenHeight", 1170},
                   {"audioAvailable", true},
+                  {"videoPause", true},
                   {"androidVersion", "15"},
                   {"liveTouch", true}});
             if (obj["probe"].toBool())
@@ -158,8 +162,13 @@ class Client : public QObject {
             }
             if (type == "copy")
                 send({{"type", "clipboard"}, {"content", "hola desde el móvil"}});
+            if (type == "toggle_video") {
+                video = obj["enabled"].toBool();
+                if (video)
+                    picture = 0;
+            }
             if (type == "request_keyframe")
-                n = (n + 29) / 30 * 30;
+                picture = (picture + 29) / 30 * 30;
         }
     }
 

@@ -22,6 +22,7 @@ Communication uses WebSocket over TLS on port **8765**. The phone serves a self-
 | `key` | `action`: `back`, `home`, `recents`, `notifications`, `quick_settings`, `power` |
 | `text` | `content` (`"\n"` is Enter) |
 | `toggle_audio` | `enabled` |
+| `toggle_video` | `enabled`. Available when `info.videoPause` is true. Applies only to this approved connection. |
 | `backspace`, `delete`, `select_all`, `copy`, `cut`, `paste`, `request_keyframe` | none |
 | `approval` (phone) | `state` (`pending` or `granted`), `secret` when granted after asking |
 | `challenge` (phone) | `nonce` |
@@ -36,7 +37,8 @@ Positions are in pixels of the picture the client receives: the `screenWidth` an
 - `info` carries `liveTouch: true` on Android 8 and later. A client then sends `touch` with `action` `down`, `move` or `up` and a position, or `cancel`, and the phone applies each one as it arrives by continuing a single stroke. A finger left down by a client that disconnects is lifted.
 - Live touch is optional on both sides: a client only sends `touch` when `info` offers it, and the phone still accepts `tap`, `swipe` and `long_press`.
 - Keyframes are rare (about every 10 seconds), so a client whose decoder loses its place sends `request_keyframe`. The phone answers at most twice a second. A client that falls behind is skipped ahead to a keyframe instead of being sent frames it cannot decode.
-- `hello` may carry `videoBitrate`, the bitrate to aim for in bits per second, clamped to 1 to 40 Mbps. The desktop and web clients ask for 20 Mbps. With several clients the last one wins.
+- A minimized desktop viewer or hidden browser tab can send `toggle_video` with `enabled: false`. Audio and the connection stay active. The phone releases the encoder after five seconds without video viewers. Restoring a viewer requests a fresh keyframe. The phone sends new codec configuration if it restarted the encoder.
+- The desktop and web clients let the phone choose a bitrate for the current stream dimensions. Clients may request a fixed `videoBitrate` in `hello` in bits per second. The latest approved client's choice applies to the shared encoder.
 
 ### Handshake
 
@@ -52,7 +54,7 @@ Positions are in pixels of the picture the client receives: the `screenWidth` an
 |---------|-------|
 | Codec | H.264 (AVC) hardware-accelerated |
 | Profile | Main, at the highest level the encoder offers |
-| Bitrate | The rate the client asks for (20 Mbps from the desktop and web clients). Without one: 8 bits per second for each screen pixel, kept within 4-40 Mbps |
+| Bitrate | 10 bits per second per encoded pixel, limited to 4–20 Mbps. A positive client override is limited to 1–40 Mbps. |
 | Frame rate | 60 FPS |
 | Keyframe interval | 10 seconds, plus one whenever a client asks |
 | Low latency | Enabled on Android 11+ where the encoder accepts it |

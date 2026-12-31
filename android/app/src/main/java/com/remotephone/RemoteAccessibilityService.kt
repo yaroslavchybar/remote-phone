@@ -43,7 +43,7 @@ class RemoteAccessibilityService : AccessibilityService() {
             instance?.touch("cancel", 0f, 0f)
         }
 
-        fun handleCommand(json: String) {
+        fun handleCommand(cmd: JSONObject) {
             val service = instance ?: run {
                 Log.w(TAG, "Accessibility service not running — cannot dispatch gesture")
                 return
@@ -53,7 +53,6 @@ class RemoteAccessibilityService : AccessibilityService() {
             service.ensureScreenOn()
 
             try {
-                val cmd = JSONObject(json)
                 fun x(key: String) = cmd.getDouble(key).toFloat() * inputScaleX
                 fun y(key: String) = cmd.getDouble(key).toFloat() * inputScaleY
                 when (cmd.getString("type")) {
@@ -107,7 +106,7 @@ class RemoteAccessibilityService : AccessibilityService() {
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error handling command: $json", e)
+                Log.e(TAG, "Error handling command", e)
             }
         }
     }

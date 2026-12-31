@@ -296,6 +296,7 @@ void Window::updateInfo(QJsonObject obj) {
     device.setText(name);
     device.setToolTip(name + " · " + address.text());
     liveTouch = obj["liveTouch"].toBool();
+    canPauseVideo = obj["videoPause"].toBool();
     screen.input.live = liveTouch;
     speaker.setEnabled(obj["audioAvailable"].toBool());
     if (live)
@@ -311,11 +312,12 @@ void Window::beginStream() {
     pages.setCurrentWidget(&viewer);
     screen.setFocus();
     pill.setText("● Live");
-    fps.start(1000);
+    syncVideo();
     decoder = new Decoder;
     // Use a per-session receiver so queued frames cannot leak across reconnects.
     connect(
-        decoder, &Decoder::image, decoder, [this](QImage image) { showFrame(image); }, Qt::QueuedConnection);
+        decoder, &Decoder::imageReady, decoder, [this] { showFrame(decoder->takeImage()); },
+        Qt::QueuedConnection);
     connect(
         decoder, &Decoder::needKey, decoder, [this] { session.send({{"type", "request_keyframe"}}); },
         Qt::QueuedConnection);
@@ -330,12 +332,27 @@ void Window::beginStream() {
         Qt::QueuedConnection);
     decoder->start();
 }
+void Window::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange && live)
+        syncVideo();
+}
+void Window::syncVideo() {
+    frameCount = 0;
+    if (isMinimized())
+        fps.stop();
+    else
+        fps.start(1000);
+    if (canPauseVideo)
+        session.send({{"type", "toggle_video"}, {"enabled", !isMinimized()}});
+}
 void Window::showFrame(QImage frame) {
-    if (!live)
+    if (!live || frame.isNull())
         return;
-    if (resolution != frame.size()) {
+    const bool resized = resolution != frame.size();
+    if (resized) {
         resolution = frame.size();
-        if (!isFullScreen() && !isMaximized()) {
+        if (!isFullScreen() && !isMaximized() && !isMinimized()) {
             auto bounds = QMainWindow::screen()->availableGeometry();
             QSize target = resolution.scaled(qRound(bounds.width() * .85), qRound(bounds.height() * .78),
                                              Qt::KeepAspectRatio);
@@ -346,12 +363,13 @@ void Window::showFrame(QImage frame) {
     }
     ++frameCount;
     screen.frame = std::move(frame);
-    screen.update();
+    screen.update(resized ? screen.rect() : fitPicture(screen.size(), resolution));
 }
 void Window::reset(const QString& reason, bool again) {
     live = false;
     control = true;
     liveTouch = false;
+    canPauseVideo = false;
     requestedAudio = false;
     notice.invalidate();
     delete decoder;

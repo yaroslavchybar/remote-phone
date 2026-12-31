@@ -97,14 +97,41 @@ class ClientTests : public QObject {
     }
     void pacing() {
         Pacer p;
-        QCOMPARE(p.hold(0, 1000), 15.);
+        QCOMPARE(p.hold(0, 1000), 8.);
         for (int i = 1; i <= 30; ++i) {
             double delta = i % 3 * 5;
             double hold = p.hold(i * 33, 1000 + i * 33 + delta);
-            QVERIFY(qAbs(hold + delta - 15) < 1);
+            QVERIFY(qAbs(hold - qMax(0., 8. - delta)) < 1);
         }
         QCOMPARE(p.hold(1023, 2200), 0.);
-        QCOMPARE(p.hold(1, 50000), 15.);
+        QCOMPARE(p.hold(1, 50000), 8.);
+    }
+    void screenPainting() {
+        Screen screen;
+        screen.resize(300, 300);
+        QImage result(screen.size(), QImage::Format_RGB32);
+        for (auto size : {QSize(100, 200), QSize(200, 100), QSize(300, 300)}) {
+            screen.frame = QImage(size, QImage::Format_RGB32);
+            screen.frame.fill(Qt::red);
+            result.fill(Qt::green);
+            screen.render(&result);
+            QCOMPARE(result.pixelColor(150, 150), QColor(Qt::red));
+            QCOMPARE(result.pixelColor(5, 150), QColor(size.width() < size.height() ? Qt::black : Qt::red));
+            QCOMPARE(result.pixelColor(150, 5), QColor(size.width() > size.height() ? Qt::black : Qt::red));
+        }
+    }
+    void latestImage() {
+        Decoder d;
+        QSignalSpy images(&d, &Decoder::imageReady);
+        for (int i = 1; i <= 100; ++i)
+            d.publish(QImage(i, i, QImage::Format_RGB32));
+        QCOMPARE(images.size(), 1);
+        QCOMPARE(d.takeImage().size(), QSize(100, 100));
+        QVERIFY(d.takeImage().isNull());
+        d.publish(QImage(20, 20, QImage::Format_RGB32));
+        QCOMPARE(images.size(), 2);
+        d.stop();
+        QVERIFY(d.takeImage().isNull());
     }
     void backlog() {
         QQueue<QByteArray> q;
@@ -198,6 +225,19 @@ class ClientTests : public QObject {
             QCOMPARE(approval.count(), connection == 0 ? 1 : 0);
             QVERIFY(w.live && w.control && w.screen.input.live);
             QVERIFY(!w.screen.frame.isNull());
+            QVERIFY(w.canPauseVideo);
+            QSignalSpy packets(&w.session, &Session::packet);
+            QTRY_VERIFY(packets.size() >= 5);
+            w.setWindowState(Qt::WindowMinimized);
+            QVERIFY(!w.fps.isActive());
+            QTest::qWait(200);
+            packets.clear();
+            QTest::qWait(250);
+            QVERIFY(packets.isEmpty());
+            w.setWindowState(Qt::WindowNoState);
+            QVERIFY(w.fps.isActive());
+            QTRY_VERIFY(packets.size() >= 5 && w.frameCount >= 3);
+            QCOMPARE(packets.first().first().toInt(), 1);
             w.session.stop();
         }
     }

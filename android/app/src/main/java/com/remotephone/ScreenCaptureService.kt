@@ -137,7 +137,7 @@ class ScreenCaptureService : Service() {
     private var screenWidth = 0
     private var screenHeight = 0
     private var density = 0
-    private var bitrate = 0  // asked for by the last client allowed; 0 until one asks
+    private var bitrate = 0  // zero selects the automatic bitrate
     // The stream is encoded smaller than the screen when the encoder cannot keep up at full size
     // (see readVideoEncoder). It only ever steps down, and starts again at full size next session.
     private var sizeStep = 0
@@ -147,6 +147,30 @@ class ScreenCaptureService : Service() {
     private fun scaled(pixels: Int) =
         if (sizeStep == 0) pixels else (pixels * SIZE_STEPS[sizeStep]).toInt() and (-2)  // even, like the full size; multiples of 16 would change the shape
     @Volatile private var lastKeyFrameRequest = 0L
+
+    // Keep the projection and its foreground notification while the viewer is away.
+    // The grace period avoids rebuilding the encoder for quick reconnects.
+    private val idleVideo = Runnable {
+        if (isRunning && videoEncoder != null && webSocketServer?.needsVideo() == false) {
+            try {
+                detachEncoder()
+                Log.i(TAG, "Video encoder idle")
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not detach video encoder", e)
+                interrupted()
+            }
+        }
+    }
+
+    private fun syncVideoDemand() {
+        mainHandler.removeCallbacks(idleVideo)
+        if (!isRunning) return
+        if (webSocketServer?.needsVideo() == true) {
+            if (videoEncoder == null) restartVideo()
+        } else if (videoEncoder != null) {
+            mainHandler.postDelayed(idleVideo, 5_000)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -271,10 +295,11 @@ class ScreenCaptureService : Service() {
             screenHeight = screenHeight,
             audioAvailable = audioAvailable,
             onControlCommand = { RemoteAccessibilityService.handleCommand(it) },
+            onVideoDemandChanged = { mainHandler.post { syncVideoDemand() } },
             onClientsChanged = { mainHandler.post(publishClients) },
             onApprovalRequest = { id, label -> requestApproval(id, label) },
             onKeyFrameNeeded = { requestKeyFrame() },
-            onBitrate = { setBitrate(it) },
+            onBitrate = { mainHandler.post { if (isRunning) setBitrate(it) } },
             onListenFailure = { server ->
                 mainHandler.post { if (isRunning && webSocketServer === server) interrupted() }
             }
@@ -292,6 +317,7 @@ class ScreenCaptureService : Service() {
 
         // Start reading encoded video frames
         videoThread = Thread({ readVideoEncoder(encoder) }, "VideoEncoderThread").apply { start() }
+        syncVideoDemand()
 
         Log.i(TAG, "Screen capture started: ${screenWidth}x${screenHeight} on port $WS_PORT")
     }
@@ -354,8 +380,8 @@ class ScreenCaptureService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, FRAME_RATE.toFloat())
             }
-            // When screen is static, only repeat frame every 100ms
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000) // microseconds
+            // Repeat less often on static screens. New content still arrives immediately.
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 300_000)
             // Main profile: better compression than Baseline, no B-frames so still low latency.
             // A profile must come with a level, and a fixed one is too low for tall screens at
             // 60 fps, so take the highest level this encoder offers.
@@ -373,7 +399,7 @@ class ScreenCaptureService : Service() {
     // here too, and a 180 degree flip keeps the size, so only a real size change restarts video.
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (isRunning && readScreenSize()) restartVideo()
+        if (isRunning && readScreenSize() && videoEncoder != null) restartVideo()
     }
 
     private fun createDisplay(surface: Surface): VirtualDisplay = mediaProjection!!.createVirtualDisplay(
@@ -390,6 +416,17 @@ class ScreenCaptureService : Service() {
         runCatching { surface?.release() }
     }
 
+    private fun detachEncoder() {
+        virtualDisplay?.setSurface(null)
+        val old = videoEncoder
+        videoEncoder = null
+        videoThread?.join(500)
+        videoThread = null
+        releaseEncoder(old, inputSurface)
+        inputSurface = null
+        webSocketServer?.clearVideo()
+    }
+
     /**
      * Swap in an encoder at the new screen size. Android 14 allows a single createVirtualDisplay
      * per MediaProjection, so it resizes; Android 13 does not rescale a resized display, so it recreates.
@@ -397,12 +434,7 @@ class ScreenCaptureService : Service() {
     private fun restartVideo() {
         if (!isRunning) return
         try {
-            val old = videoEncoder
-            virtualDisplay?.setSurface(null)
-            videoEncoder = null
-            videoThread?.join(500)
-            releaseEncoder(old, inputSurface)
-            inputSurface = null
+            if (videoEncoder != null) detachEncoder()
             val encoder = createEncoder()
             videoEncoder = encoder
             val surface = encoder.createInputSurface()
@@ -433,7 +465,7 @@ class ScreenCaptureService : Service() {
     private fun baseVideoFormat(): MediaFormat =
         MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encWidth, encHeight).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, if (bitrate > 0) bitrate else calculateBitrate(screenWidth, screenHeight))
+            setInteger(MediaFormat.KEY_BIT_RATE, Stream.bitrate(encWidth, encHeight, bitrate))
             setInteger(MediaFormat.KEY_FRAME_RATE, FRAME_RATE)
             // A keyframe is many times the size of a normal frame and stalls the stream while it
             // is sent, so they are rare; a client that needs one sooner asks (requestKeyFrame)
@@ -450,8 +482,10 @@ class ScreenCaptureService : Service() {
 
     /** The bitrate a client asked for, kept across rotation. With several clients the last one wins. */
     private fun setBitrate(bitsPerSecond: Int) {
-        bitrate = bitsPerSecond.coerceIn(1_000_000, 40_000_000)
-        setEncoderParameter(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate)
+        val previous = Stream.bitrate(encWidth, encHeight, bitrate)
+        bitrate = bitsPerSecond
+        val target = Stream.bitrate(encWidth, encHeight, bitrate)
+        if (target != previous) setEncoderParameter(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, target)
     }
 
     private fun setEncoderParameter(key: String, value: Int) {
@@ -460,11 +494,6 @@ class ScreenCaptureService : Service() {
         } catch (e: IllegalStateException) {
             // Mid-rotation or stopping: the next encoder starts with a keyframe and the stored bitrate
         }
-    }
-
-    private fun calculateBitrate(width: Int, height: Int): Int {
-        // Adaptive bitrate: ~8 bits per pixel for high quality over WiFi
-        return (width * height * 8).coerceIn(4_000_000, 40_000_000)
     }
 
     private fun readVideoEncoder(encoder: MediaCodec) {
@@ -476,14 +505,14 @@ class ScreenCaptureService : Service() {
         // Exits when capture stops or a rotation swaps in a new encoder
         while (isRunning && videoEncoder === encoder) {
             try {
-                val index = encoder.dequeueOutputBuffer(bufferInfo, 1_000)  // 1ms timeout for low latency
+                // This wait returns as soon as a frame arrives. The timeout bounds shutdown latency.
+                val index = encoder.dequeueOutputBuffer(bufferInfo, 100_000)
                 if (index >= 0) {
-                    val buffer = encoder.getOutputBuffer(index) ?: continue
-
-                    if (bufferInfo.size > 0) {
+                    val packet = try {
+                        if (bufferInfo.size <= 0 || videoEncoder !== encoder) continue
+                        val buffer = encoder.getOutputBuffer(index) ?: continue
+                        buffer.limit(bufferInfo.offset + bufferInfo.size)
                         buffer.position(bufferInfo.offset)
-                        val data = ByteArray(bufferInfo.size)
-                        buffer.get(data, 0, bufferInfo.size)
 
                         val timestamp = (bufferInfo.presentationTimeUs / 1000).toInt()
 
@@ -511,10 +540,11 @@ class ScreenCaptureService : Service() {
                             else -> FRAME_VIDEO_DELTA
                         }
 
-                        sendFrame(frameType, timestamp, data)
+                        Stream.packet(frameType, timestamp, buffer)
+                    } finally {
+                        encoder.releaseOutputBuffer(index, false)
                     }
-
-                    encoder.releaseOutputBuffer(index, false)
+                    if (videoEncoder === encoder) webSocketServer?.broadcastFrame(packet)
                 }
             } catch (e: Exception) {
                 mainHandler.post {
@@ -612,7 +642,8 @@ class ScreenCaptureService : Service() {
     }
 
     private fun readAudioCapture(record: AudioRecord) {
-        val buffer = ByteArray(16384) // ~93ms at 44100Hz stereo 16-bit
+        val buffer = ByteArray(882 * 4) // 20 ms of stereo PCM
+        val payload = ByteBuffer.wrap(buffer)
 
         while (audioRecord === record && isRunning) {
             try {
@@ -620,7 +651,9 @@ class ScreenCaptureService : Service() {
                 if (bytesRead < 0) throw IllegalStateException("Audio read failed ($bytesRead)")
                 if (bytesRead > 0) {
                     val timestamp = (System.nanoTime() / 1_000_000).toInt()
-                    sendFrame(FRAME_AUDIO_DATA, timestamp, buffer.copyOf(bytesRead))
+                    payload.position(0)
+                    payload.limit(bytesRead)
+                    webSocketServer?.broadcastFrame(Stream.packet(FRAME_AUDIO_DATA, timestamp, payload))
                 }
             } catch (e: Exception) {
                 mainHandler.post {
@@ -634,17 +667,10 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    private fun sendFrame(type: Byte, timestamp: Int, data: ByteArray) {
-        // 9-byte big-endian header: [type(1)] [timestamp(4)] [size(4)], then the payload
-        val frame = ByteBuffer.allocate(9 + data.size)
-            .put(type).putInt(timestamp).putInt(data.size).put(data)
-            .array()
-        webSocketServer?.broadcastFrame(frame)
-    }
-
     private fun stopCapture() {
         if (!isRunning && mediaProjection == null && videoEncoder == null) return
         isRunning = false
+        mainHandler.removeCallbacks(idleVideo)
         MirrorTileService.refresh(this)
         mainHandler.post { onClientsChanged?.invoke(null) }
 
@@ -657,6 +683,8 @@ class ScreenCaptureService : Service() {
 
         // Release video encoder
         runCatching { virtualDisplay?.release() }
+        videoThread?.join(500)
+        videoThread = null
         releaseEncoder(videoEncoder, inputSurface)
 
         // Stop MediaProjection
@@ -680,6 +708,7 @@ class ScreenCaptureService : Service() {
         }
 
         sizeStep = 0
+        bitrate = 0
         RemoteAccessibilityService.inputScaleX = 1f
         RemoteAccessibilityService.inputScaleY = 1f
         virtualDisplay = null
